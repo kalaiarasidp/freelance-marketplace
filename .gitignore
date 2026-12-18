@@ -4,7 +4,7 @@ dist/
 .env.local
 *.js.map
 coverage/
-uploads/
+/uploads/
 uploads-test/
 .env.*
 !.env.example
