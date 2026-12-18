@@ -1,0 +1,68 @@
+# SkillBridge — Docker Compose
+#
+# Starts a MongoDB 7 single-node replica set.
+# A replica set is REQUIRED for multi-document transactions (Mongoose sessions).
+#
+# How it works:
+#   1. `mongo` starts with --replSet rs0 flag but replica set is NOT yet initiated.
+#   2. The healthcheck polls until mongod responds to ping.
+#   3. `mongo-init` runs ONCE after `mongo` is healthy; it calls rs.initiate().
+#   4. After initiation the node elects itself PRIMARY (~2-3 s).
+#   5. Your app / test connects and can use sessions + transactions.
+#
+# Usage:
+#   docker compose up -d          # start in background
+#   docker compose down -v        # stop and wipe volume
+#   docker compose logs -f mongo  # follow logs
+
+services:
+  mongo:
+    image: mongo:7
+    container_name: skillbridge-mongo
+    # --replSet: name the replica set "rs0"
+    # --bind_ip_all: listen on all interfaces (needed inside Docker networking)
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      # ping succeeds as soon as mongod is accepting connections,
+      # even before replica set initiation — that is intentional.
+      test:
+        [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "--eval",
+          "db.adminCommand('ping').ok",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  # One-shot initialiser — runs rs.initiate() and exits.
+  # `restart: no` prevents it from re-running on docker compose restart.
+  mongo-init:
+    image: mongo:7
+    container_name: skillbridge-mongo-init
+    depends_on:
+      mongo:
+        condition: service_healthy
+    # Connect to the mongo service by its service name and initiate the set.
+    # Host clients use directConnection=true to reach the published port.
+    entrypoint:
+      [
+        "mongosh",
+        "--host",
+        "mongo:27017",
+        "--eval",
+        "rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]})",
+      ]
+    restart: "no"
+
+volumes:
+  mongo_data:
+    driver: local

@@ -1,0 +1,16 @@
+node_modules
+**/node_modules
+client/dist
+server/dist
+server/uploads
+server/uploads-test
+uploads
+uploads-test
+playwright-report
+test-results
+.git
+.env
+**/.env
+**/.env.*
+*.log
+project-structure.txt

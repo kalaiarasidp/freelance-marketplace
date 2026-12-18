@@ -1,0 +1,92 @@
+name: SkillBridge CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    name: Lint, Type-Check, Build, Unit/Integration & E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Start MongoDB 7 replica set (rs0)
+        run: |
+          docker run -d --name skillbridge-mongo -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            if docker exec skillbridge-mongo mongosh --quiet --eval "db.runCommand({ ping: 1 })" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec skillbridge-mongo mongosh --quiet --eval '
+            try { rs.status(); }
+            catch (e) { rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] }); }
+          '
+          for i in $(seq 1 30); do
+            if docker exec skillbridge-mongo mongosh --quiet --eval "quit(db.hello().isWritablePrimary ? 0 : 1)"; then
+              echo "MongoDB replica set rs0 primary is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MongoDB replica set did not become primary in time"
+          exit 1
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check and build
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Sync MongoDB indexes against replica set
+        env:
+          NODE_ENV: test
+          MONGODB_URI: mongodb://127.0.0.1:27017/skillbridge_ci?replicaSet=rs0
+          JWT_SECRET: ci-jwt-secret-placeholder-16-chars
+          WEBHOOK_SECRET: ci-webhook-secret-placeholder-16-chars
+          CLIENT_ORIGIN: http://localhost:5173
+        run: npm run sync:indexes --workspace=server
+
+      - name: Unit & Integration Tests (Vitest)
+        run: npm test
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-End Tests (Playwright)
+        env:
+          CI: 'true'
+          NODE_ENV: test
+          MONGODB_URI: mongodb://127.0.0.1:27017/skillbridge_e2e?replicaSet=rs0
+          JWT_SECRET: ci-e2e-jwt-secret-min-16-chars
+          WEBHOOK_SECRET: ci-e2e-webhook-secret-min-16-chars
+          CLIENT_ORIGIN: http://localhost:5173,http://127.0.0.1:5173
+          COOKIE_SECURE: 'false'
+          TRUST_PROXY: '0'
+        run: npm run test:e2e
+
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-artifacts
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
